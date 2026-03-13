@@ -1,0 +1,336 @@
+--[by adukyy hub]--
+-- MATT AIM para CELULAR con botones arrastrables + ESP (resaltado del enemigo)
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+local Camera = workspace.CurrentCamera
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
+
+-- Variables de estado
+local aimEnabled = true
+local espEnabled = true
+local guiCreated = false
+local espObjects = {}
+
+-- Variables para arrastrar
+local dragging = false
+local dragStart = nil
+local startPos = nil
+local currentDraggingButton = nil
+
+-- Función para crear ESP en un jugador (RESALTADO del enemigo)
+local function createESP(player)
+    if player == LocalPlayer then return end
+    
+    if espObjects[player] then return end
+    
+    local function onCharacterAdded(character)
+        -- Esperar a que exista el Humanoid
+        local humanoid = character:WaitForChild("Humanoid")
+        
+        -- Crear Highlight (resaltado) - ESTO es lo que hace brillar al enemigo
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "MATT_Highlight"
+        highlight.Adornee = character
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop  -- Se ve a través de paredes
+        highlight.FillColor = Color3.fromRGB(255, 0, 0)  -- Color rojo
+        highlight.FillTransparency = 0.5  -- Semi-transparente
+        highlight.OutlineColor = Color3.fromRGB(255, 255, 255)  -- Borde blanco
+        highlight.OutlineTransparency = 0.3
+        highlight.Parent = CoreGui
+        highlight.Enabled = espEnabled  -- Controlado por el botón ESP
+        
+        -- Guardar objetos
+        espObjects[player] = {
+            Highlight = highlight,
+            Character = character
+        }
+        
+        -- Cuando el personaje muera
+        humanoid.Died:Connect(function()
+            if espObjects[player] then
+                espObjects[player].Highlight:Destroy()
+                espObjects[player] = nil
+            end
+        end)
+    end
+    
+    if player.Character then
+        onCharacterAdded(player.Character)
+    end
+    
+    player.CharacterAdded:Connect(onCharacterAdded)
+end
+
+local function removeESP(player)
+    if espObjects[player] then
+        espObjects[player].Highlight:Destroy()
+        espObjects[player] = nil
+    end
+end
+
+-- Función para actualizar visibilidad del ESP
+local function updateESPVisibility()
+    for player, objects in pairs(espObjects) do
+        if objects.Highlight then
+            objects.Highlight.Enabled = espEnabled
+        end
+    end
+end
+
+-- Función para verificar visibilidad
+local function isEnemyVisible(targetPart)
+    if not targetPart then return false end
+    
+    local origin = Camera.CFrame.Position
+    local destination = targetPart.Position
+    local direction = destination - origin
+    
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+    
+    local raycastResult = workspace:Raycast(origin, direction, raycastParams)
+    
+    if raycastResult then
+        if raycastResult.Instance:IsDescendantOf(targetPart.Parent) then
+            return true
+        end
+    end
+    
+    return false
+end
+
+-- Función para obtener mejor objetivo
+local function getBestTarget()
+    if not aimEnabled then return nil end
+    
+    local target = nil
+    local shortestDistance = math.huge
+
+    for _, v in pairs(Players:GetPlayers()) do
+        if v ~= LocalPlayer and v.Character and v.Character:FindFirstChild("Head") and v.Character:FindFirstChild("Humanoid") and v.Character.Humanoid.Health > 0 then
+            
+            local isEnemy = (v.Team ~= LocalPlayer.Team or v.Team == nil)
+
+            if isEnemy then
+                local pos, onScreen = Camera:WorldToViewportPoint(v.Character.Head.Position)
+
+                if onScreen and isEnemyVisible(v.Character.Head) then
+                    local distance = (Vector2.new(pos.X, pos.Y) - Vector2.new(Mouse.X, Mouse.Y)).Magnitude
+
+                    if distance < shortestDistance then
+                        target = v.Character.Head
+                        shortestDistance = distance
+                    end
+                end
+            end
+        end
+    end
+
+    return target
+end
+
+-- Función para hacer un botón arrastrable (con soporte táctil)
+local function makeDraggable(button, frame)
+    -- Variable para seguimiento táctil
+    local touchActive = false
+    
+    button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch then
+            touchActive = true
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            currentDraggingButton = frame
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            currentDraggingButton = frame
+        end
+    end)
+    
+    button.InputChanged:Connect(function(input)
+        if dragging and currentDraggingButton == frame then
+            if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+                local delta = input.Position - dragStart
+                frame.Position = UDim2.new(
+                    startPos.X.Scale, 
+                    startPos.X.Offset + delta.X,
+                    startPos.Y.Scale, 
+                    startPos.Y.Offset + delta.Y
+                )
+            end
+        end
+    end)
+    
+    button.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch and touchActive then
+            dragging = false
+            currentDraggingButton = nil
+            touchActive = false
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+            currentDraggingButton = nil
+        end
+    end)
+end
+
+-- Crear GUI
+local function createGUI()
+    if guiCreated then return end
+    guiCreated = true
+    
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "MATTAimGUI"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = CoreGui
+    
+    -- Botón AIM
+    local aimFrame = Instance.new("Frame")
+    aimFrame.Name = "AIMFrame"
+    aimFrame.Size = UDim2.new(0, 140, 0, 50)
+    aimFrame.Position = UDim2.new(0, 20, 0, 100)
+    aimFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    aimFrame.BackgroundTransparency = 0.2
+    aimFrame.BorderSizePixel = 0
+    aimFrame.Active = true
+    aimFrame.Parent = screenGui
+    
+    local aimTopBar = Instance.new("Frame")
+    aimTopBar.Name = "TopBar"
+    aimTopBar.Size = UDim2.new(1, 0, 0, 3)
+    aimTopBar.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+    aimTopBar.BorderSizePixel = 0
+    aimTopBar.Parent = aimFrame
+    
+    local aimButton = Instance.new("TextButton")
+    aimButton.Name = "AIMButton"
+    aimButton.Size = UDim2.new(1, 0, 1, 0)
+    aimButton.BackgroundTransparency = 1
+    aimButton.Text = "AIM: ON"
+    aimButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    aimButton.TextSize = 16
+    aimButton.Font = Enum.Font.GothamBold
+    aimButton.Parent = aimFrame
+    
+    local aimIndicator = Instance.new("Frame")
+    aimIndicator.Name = "Indicator"
+    aimIndicator.Size = UDim2.new(0, 8, 0, 8)
+    aimIndicator.Position = UDim2.new(1, -15, 0.5, -4)
+    aimIndicator.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+    aimIndicator.BorderSizePixel = 0
+    aimIndicator.Parent = aimFrame
+    
+    -- Botón ESP
+    local espFrame = Instance.new("Frame")
+    espFrame.Name = "ESPFrame"
+    espFrame.Size = UDim2.new(0, 140, 0, 50)
+    espFrame.Position = UDim2.new(0, 20, 0, 160)
+    espFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    espFrame.BackgroundTransparency = 0.2
+    espFrame.BorderSizePixel = 0
+    espFrame.Active = true
+    espFrame.Parent = screenGui
+    
+    local espTopBar = Instance.new("Frame")
+    espTopBar.Name = "TopBar"
+    espTopBar.Size = UDim2.new(1, 0, 0, 3)
+    espTopBar.BackgroundColor3 = Color3.fromRGB(255, 170, 0)
+    espTopBar.BorderSizePixel = 0
+    espTopBar.Parent = espFrame
+    
+    local espButton = Instance.new("TextButton")
+    espButton.Name = "ESPButton"
+    espButton.Size = UDim2.new(1, 0, 1, 0)
+    espButton.BackgroundTransparency = 1
+    espButton.Text = "ESP: ON"
+    espButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    espButton.TextSize = 16
+    espButton.Font = Enum.Font.GothamBold
+    espButton.Parent = espFrame
+    
+    local espIndicator = Instance.new("Frame")
+    espIndicator.Name = "Indicator"
+    espIndicator.Size = UDim2.new(0, 8, 0, 8)
+    espIndicator.Position = UDim2.new(1, -15, 0.5, -4)
+    espIndicator.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+    espIndicator.BorderSizePixel = 0
+    espIndicator.Parent = espFrame
+    
+    -- Hacer botones arrastrables
+    makeDraggable(aimButton, aimFrame)
+    makeDraggable(espButton, espFrame)
+    
+    -- Funcionalidad AIM
+    aimButton.MouseButton1Click:Connect(function()
+        aimEnabled = not aimEnabled
+        
+        if aimEnabled then
+            aimButton.Text = "AIM: ON"
+            aimIndicator.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+            aimTopBar.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+        else
+            aimButton.Text = "AIM: OFF"
+            aimIndicator.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+            aimTopBar.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+        end
+    end)
+    
+    -- Funcionalidad ESP
+    espButton.MouseButton1Click:Connect(function()
+        espEnabled = not espEnabled
+        updateESPVisibility()
+        
+        if espEnabled then
+            espButton.Text = "ESP: ON"
+            espIndicator.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+            espTopBar.BackgroundColor3 = Color3.fromRGB(255, 170, 0)
+        else
+            espButton.Text = "ESP: OFF"
+            espIndicator.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+            espTopBar.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+        end
+    end)
+end
+
+-- Inicializar
+createGUI()
+
+for _, player in pairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        createESP(player)
+    end
+end
+
+Players.PlayerAdded:Connect(function(player)
+    if player ~= LocalPlayer then
+        createESP(player)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    removeESP(player)
+end)
+
+-- Hooking de metatables
+local mt = getrawmetatable(game)
+local oldIndex = mt.__index
+setreadonly(mt, false)
+
+mt.__index = newcclosure(function(self, index)
+    if self == Mouse and (index == "Hit" or index == "Target") then
+        local target = getBestTarget()
+        if target then
+            return (index == "Hit" and target.CFrame or target)
+        end
+    end
+    return oldIndex(self, index)
+end)
+
+setreadonly(mt, true)
